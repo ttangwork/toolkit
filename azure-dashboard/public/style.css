@@ -1,0 +1,64 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f9f9f9, #0b0b0b);
+  --surface: light-dark(#ffffff, #191919);
+  --ink: light-dark(#191919, #efefef);
+  --ink-2: light-dark(#666666, #9c9c9c);
+  --line: light-dark(#e7e7e7, #303030);
+  --axis: light-dark(#c2c2c2, #474747);
+  --accent: light-dark(#257de0, #338ced);
+  --button: #2370cd;
+  --good: #0aac23;
+  --warning: #fbb315;
+  --critical: #dc3c3d;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1680px; margin: 0 auto; padding: 24px; }
+header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+h1 { font-size: 20px; margin: 0; }
+.badge { margin: 0; padding: 2px 8px; border: 1px solid var(--warning); border-radius: 4px; }
+
+form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.field { display: grid; gap: 4px; color: var(--ink-2); font-size: 12px; }
+.grow { flex: 0 1 380px; }
+input, select, button { font: inherit; font-size: 14px; height: 36px; padding: 0 10px; border: 1px solid var(--axis); border-radius: 6px; background: var(--surface); color: var(--ink); }
+button[type=submit] { background: var(--button); border-color: var(--button); color: #fff; padding: 0 20px; font-weight: 600; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+#status { min-height: 20px; margin: 12px 0; color: var(--ink-2); }
+.notice { margin: 0 0 16px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--warning); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice.error { border-color: var(--critical); }
+
+#summary { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 16px; }
+#summary div { min-width: 150px; padding: 12px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+#summary dt { color: var(--ink-2); font-size: 12px; }
+#summary dd { margin: 0; font-size: 24px; font-weight: 600; }
+
+.toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; color: var(--ink-2); }
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+th { padding: 0; font-weight: 600; font-size: 12px; }
+th button { width: 100%; border: 0; background: none; font-size: 12px; font-weight: 600; color: var(--ink-2); text-align: inherit; cursor: pointer; padding: 0 12px; }
+th:first-child, td:first-child { position: sticky; left: 0; background: var(--surface); font-weight: 600; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.muted { color: var(--ink-2); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--axis); }
+.dot.good { background: var(--good); }
+.dot.warning { background: var(--warning); }
+.metric { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.metric small { display: block; color: var(--ink-2); font-size: 11px; }
+.metric .hot { color: var(--ink); font-weight: 600; }
+.hot::before { content: "▲ "; color: var(--critical); }
+.spark { width: 84px; height: 28px; flex: none; overflow: visible; }
+.spark path { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.spark .base, .spark .cross { stroke: var(--axis); stroke-width: 1; }
+#tip { position: fixed; z-index: 10; pointer-events: none; padding: 6px 10px; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; }
+#tip span { display: block; color: var(--ink-2); font-size: 12px; }
+
+details { margin-top: 16px; color: var(--ink-2); }
+pre { padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+th button:focus-visible { outline-offset: -2px; }
