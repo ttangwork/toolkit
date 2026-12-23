@@ -1,18 +1,22 @@
-// Registry of what the dashboard can show. To add an option, add an entry here;
-// the UI builds itself from `columns`, `summary` and `metrics`.
-import { restList } from './az.js';
+import { RANGES, summarize, usedPercent } from '../metrics.js';
+import { NAME, count, last, num, state, sum, text } from '../table.js';
 
-const last = (id) => id?.split('/').pop() ?? null;
+const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const groupOf = (id) => id?.match(/\/resourceGroups\/([^/]+)/i)?.[1] ?? null;
 const base = (r) => ({ id: r.id, name: r.name, group: groupOf(r.id), location: r.location });
-const sum = (rows, key) => rows.reduce((n, r) => n + (r[key] ?? 0), 0);
-const count = (rows, test) => rows.filter(test).length;
+const GROUP = text('group', 'Resource group');
+const LOCATION = text('location', 'Region');
 
-const NAME = { key: 'name', label: 'Name' };
-const GROUP = { key: 'group', label: 'Resource group' };
-const LOCATION = { key: 'location', label: 'Region' };
-const num = (key, label) => ({ key, label, type: 'number' });
-const state = (key, label) => ({ key, label, type: 'state' });
+/** Follows ARM paging, which `az rest` does not do itself. */
+export async function restList(run, url) {
+  const items = [];
+  for (let next = url; next; ) {
+    const page = await run(['rest', '--method', 'get', '--url', next]);
+    items.push(...(page?.value ?? []));
+    next = page?.nextLink;
+  }
+  return items;
+}
 
 const VM_FAMILIES = {
   A: 'Entry level', B: 'Burstable', D: 'General purpose', E: 'Memory optimized',
@@ -27,27 +31,27 @@ export function vmFamily(size = '') {
   return VM_FAMILIES[letters[0]] ?? null;
 }
 
-const percent = (key, label, metric) => ({ key, label, metric, agg: 'average', unit: 'percent' });
-const bytes = (key, label, metric) => ({ key, label, metric, agg: 'total', unit: 'bytes' });
+const percent = (key, label, metric) => ({ key, label, metric, unit: 'percent' });
+const bytes = (key, label, metric) => ({ key, label, metric, unit: 'bytes', stat: 'total' });
 
-export const RESOURCES = {
+const RESOURCES = {
   vms: {
     label: 'VMs',
     armType: 'Microsoft.Compute/virtualMachines',
     columns: [
-      NAME, state('power', 'Power'), { key: 'size', label: 'Size' }, { key: 'family', label: 'Compute tier' },
-      num('vcpus', 'vCPUs'), num('memoryGB', 'Memory (GB)'), { key: 'os', label: 'OS' }, GROUP, LOCATION,
+      NAME, state('power', 'Power', ['running'], ['stopped']), text('size', 'Size'), text('family', 'Compute tier'),
+      num('vcpus', 'vCPUs'), num('memoryGB', 'Memory (GB)'), text('os', 'OS'), GROUP, LOCATION,
     ],
     metrics: [
       percent('cpu', 'CPU', 'Percentage CPU'),
-      // Azure reports free bytes; `capacity` (the VM's RAM) turns that into % used.
-      { ...percent('memory', 'Memory used', 'Available Memory Bytes'), freeOf: 'memoryBytes' },
+      // Azure reports free bytes; the row's `capacity` (its RAM) turns that into % used.
+      { ...percent('memory', 'Memory used', 'Available Memory Bytes'), free: true },
       bytes('netIn', 'Network in', 'Network In Total'),
       bytes('netOut', 'Network out', 'Network Out Total'),
       bytes('diskRead', 'Disk read', 'Disk Read Bytes'),
       bytes('diskWrite', 'Disk write', 'Disk Write Bytes'),
     ],
-    async list(run, sub, warn) {
+    async list({ run, warn }, { sub }) {
       const vms = (await run(['vm', 'list', '-d', '--subscription', sub])) ?? [];
       const locations = [...new Set(vms.map((v) => v.location))];
       const sizes = new Map();
@@ -72,7 +76,7 @@ export const RESOURCES = {
           family: vmFamily(size),
           vcpus: spec?.numberOfCores ?? null,
           memoryGB: spec ? spec.memoryInMB / 1024 : null,
-          memoryBytes: spec ? spec.memoryInMB * 1024 ** 2 : null,
+          capacity: spec ? spec.memoryInMB * 1024 ** 2 : null,
           os: v.storageProfile?.osDisk?.osType ?? null,
         };
       });
@@ -90,12 +94,12 @@ export const RESOURCES = {
     label: 'Disks',
     armType: 'Microsoft.Compute/disks',
     columns: [
-      NAME, state('state', 'State'), { key: 'sku', label: 'SKU' }, { key: 'tier', label: 'Tier' },
-      num('sizeGB', 'Size (GB)'), { key: 'attachedTo', label: 'Attached to' }, GROUP, LOCATION,
+      NAME, state('state', 'State', ['Attached'], ['Unattached']), text('sku', 'SKU'), text('tier', 'Tier'),
+      num('sizeGB', 'Size (GB)'), text('attachedTo', 'Attached to'), GROUP, LOCATION,
     ],
     metrics: [],
     // `az disk list` insists on a resource group, so ask ARM for the whole subscription.
-    list: async (run, sub) =>
+    list: async ({ run }, { sub }) =>
       (await restList(run, `/subscriptions/${sub}/providers/Microsoft.Compute/disks?api-version=2024-03-02`)).map((d) => ({
         ...base(d),
         state: d.properties?.diskState ?? 'unknown',
@@ -119,11 +123,11 @@ export const RESOURCES = {
     label: 'App Service plans',
     armType: 'Microsoft.Web/serverfarms',
     columns: [
-      NAME, state('state', 'Status'), { key: 'sku', label: 'SKU' }, { key: 'tier', label: 'Tier' },
+      NAME, state('state', 'Status', ['Ready']), text('sku', 'SKU'), text('tier', 'Tier'),
       num('instances', 'Instances'), num('apps', 'Apps'), GROUP, LOCATION,
     ],
     metrics: [percent('cpu', 'CPU', 'CpuPercentage'), percent('memory', 'Memory used', 'MemoryPercentage')],
-    list: async (run, sub) =>
+    list: async ({ run }, { sub }) =>
       ((await run(['appservice', 'plan', 'list', '--subscription', sub])) ?? []).map((p) => ({
         ...base(p),
         state: p.status ?? p.properties?.status ?? 'unknown',
@@ -144,7 +148,7 @@ export const RESOURCES = {
     label: 'SQL databases',
     armType: 'Microsoft.Sql/servers/databases',
     columns: [
-      NAME, { key: 'server', label: 'Server' }, { key: 'sku', label: 'SKU' }, { key: 'tier', label: 'Tier' },
+      NAME, text('server', 'Server'), text('sku', 'SKU'), text('tier', 'Tier'),
       num('capacity', 'Capacity (DTU/vCore)'), GROUP, LOCATION,
     ],
     metrics: [
@@ -152,7 +156,7 @@ export const RESOURCES = {
       percent('dataIo', 'Data IO', 'physical_data_read_percent'),
       percent('logIo', 'Log IO', 'log_write_percent'),
     ],
-    list: async (run, sub) =>
+    list: async ({ run }, { sub }) =>
       ((await run(['resource', 'list', '--resource-type', 'Microsoft.Sql/servers/databases', '--subscription', sub])) ?? [])
         .filter((d) => last(d.id) !== 'master')
         .map((d) => ({
@@ -173,14 +177,14 @@ export const RESOURCES = {
     label: 'AKS clusters',
     armType: 'Microsoft.ContainerService/managedClusters',
     columns: [
-      NAME, state('power', 'Power'), { key: 'version', label: 'Kubernetes' }, { key: 'tier', label: 'Tier' },
-      num('nodes', 'Nodes'), { key: 'sizes', label: 'Node sizes' }, GROUP, LOCATION,
+      NAME, state('power', 'Power', ['Running'], ['Stopped']), text('version', 'Kubernetes'), text('tier', 'Tier'),
+      num('nodes', 'Nodes'), text('sizes', 'Node sizes'), GROUP, LOCATION,
     ],
     metrics: [
       percent('cpu', 'Node CPU', 'node_cpu_usage_percentage'),
       percent('memory', 'Node memory', 'node_memory_working_set_percentage'),
     ],
-    list: async (run, sub) =>
+    list: async ({ run }, { sub }) =>
       ((await run(['aks', 'list', '--subscription', sub])) ?? []).map((c) => ({
         ...base(c),
         power: c.powerState?.code ?? 'unknown',
@@ -196,12 +200,12 @@ export const RESOURCES = {
     label: 'Storage accounts',
     armType: 'Microsoft.Storage/storageAccounts',
     columns: [
-      NAME, { key: 'sku', label: 'SKU' }, { key: 'kind', label: 'Kind' }, { key: 'accessTier', label: 'Access tier' },
-      state('publicBlobs', 'Public blob access'), GROUP, LOCATION,
+      NAME, text('sku', 'SKU'), text('kind', 'Kind'), text('accessTier', 'Access tier'),
+      state('publicBlobs', 'Public blob access', ['Disabled'], ['Allowed']), GROUP, LOCATION,
     ],
     // Capacity is only published hourly, with a lag, so always look back a day or more.
-    metrics: [{ key: 'used', label: 'Used capacity', metric: 'UsedCapacity', agg: 'average', unit: 'bytes', stat: 'latest', minRange: '24h' }],
-    list: async (run, sub) =>
+    metrics: [{ key: 'used', label: 'Used capacity', metric: 'UsedCapacity', unit: 'bytes', stat: 'latest', minRange: '24h' }],
+    list: async ({ run }, { sub }) =>
       ((await run(['storage', 'account', 'list', '--subscription', sub])) ?? []).map((a) => ({
         ...base(a),
         sku: a.sku?.name,
@@ -220,11 +224,11 @@ export const RESOURCES = {
     label: 'Public IPs',
     armType: 'Microsoft.Network/publicIPAddresses',
     columns: [
-      NAME, state('state', 'State'), { key: 'address', label: 'Address' }, { key: 'sku', label: 'SKU' },
-      { key: 'allocation', label: 'Allocation' }, GROUP, LOCATION,
+      NAME, state('state', 'State', ['In use'], ['Unassociated']), text('address', 'Address'), text('sku', 'SKU'),
+      text('allocation', 'Allocation'), GROUP, LOCATION,
     ],
     metrics: [],
-    list: async (run, sub) =>
+    list: async ({ run }, { sub }) =>
       ((await run(['network', 'public-ip', 'list', '--subscription', sub])) ?? []).map((ip) => ({
         ...base(ip),
         // A NAT gateway uses an IP without an ipConfiguration.
@@ -237,5 +241,72 @@ export const RESOURCES = {
       ['Public IPs', rows.length],
       ['Unassociated', count(rows, (r) => r.state === 'Unassociated')],
     ],
+  },
+};
+
+/** A resource ID must be exactly of the type being asked about. */
+export function isResourceId(id, armType) {
+  const [provider, ...types] = armType.split('/');
+  const tail = types.map((t) => `/${t}/[^/?#]+`).join('');
+  return new RegExp(`^/subscriptions/${GUID}/resourceGroups/[^/?#]+/providers/${provider.replaceAll('.', '\\.')}${tail}$`, 'i').test(id);
+}
+
+const STEPS = { 300: '5m', 3600: '1h', 21600: '6h' };
+
+export function metricsArgs(resource, id, range) {
+  const { hours, step } = range.hours < 24 && resource.metrics.some((m) => m.minRange === '24h') ? RANGES['24h'] : range;
+  return [
+    'monitor', 'metrics', 'list', '--resource', id,
+    '--metrics', ...resource.metrics.map((m) => m.metric),
+    '--aggregation', 'Average', 'Minimum', 'Maximum', 'Total',
+    '--offset', hours < 24 ? `${hours}h` : `${hours / 24}d`, '--interval', STEPS[step],
+    // The resource's own subscription, not whatever az has as default.
+    '--subscription', id.split('/')[2],
+  ];
+}
+
+export function readMetrics(resource, response, capacity) {
+  const byName = new Map((response?.value ?? []).map((m) => [m.name?.value?.toLowerCase(), m]));
+  return Object.fromEntries(resource.metrics.map((spec) => {
+    const data = byName.get(spec.metric.toLowerCase())?.timeseries?.[0]?.data ?? [];
+    const pick = (key) => data.map((p) => (spec.free ? usedPercent(p[key], capacity) : p[key]));
+    const values = pick(spec.stat === 'total' ? 'total' : 'average');
+    // Least free is the peak in use.
+    const peaks = spec.unit === 'percent' ? pick(spec.free ? 'minimum' : 'maximum') : [];
+    return [spec.key, summarize(spec, data.map((p, i) => [p.timeStamp, values[i]]), peaks)];
+  }));
+}
+
+export default {
+  key: 'azure',
+  label: 'Azure',
+  tool: {
+    name: 'Azure CLI',
+    command: 'az',
+    // MSI layout: <root>/wbin/az.cmd + <root>/python.exe. pip layout: Scripts/{az.bat,python.exe}.
+    windows: [
+      { marker: 'az.cmd', python: '../python.exe', args: ['-X', 'utf8', '-IBm', 'azure.cli'] },
+      { marker: 'az.bat', python: 'python.exe', args: ['-X', 'utf8', '-IBm', 'azure.cli'] },
+    ],
+    windowsDirs: ['Microsoft SDKs/Azure/CLI2/wbin'],
+    jsonArgs: ['--only-show-errors', '--output', 'json'],
+    loginError: /az login|AADSTS\d+/i,
+  },
+  help: {
+    missing: 'Install it with "winget install Microsoft.AzureCLI" (or see https://aka.ms/installazurecli), then restart this server from a new terminal.',
+    login: 'Run "az login" in a terminal, then load again.',
+  },
+  scope: [{
+    key: 'sub', label: 'Subscription ID', placeholder: '00000000-0000-0000-0000-000000000000', required: true,
+    pattern: new RegExp(`^${GUID}$`, 'i'), error: 'Subscription ID must be a GUID, like 00000000-0000-0000-0000-000000000000.',
+  }],
+  suggest: async ({ run }) => ({ sub: ((await run(['account', 'list'])) ?? []).map((s) => ({ value: s.id, label: s.name })) }),
+  resources: RESOURCES,
+  // Azure answers for one resource at a time.
+  batch: 1,
+  validRow: (resource, { id }) => isResourceId(id, resource.armType),
+  async metrics({ run }, resource, scope, range, rows) {
+    const read = async ({ id, capacity }) => [id, readMetrics(resource, await run(metricsArgs(resource, id, range)), capacity)];
+    return Object.fromEntries(await Promise.all(rows.map(read)));
   },
 };

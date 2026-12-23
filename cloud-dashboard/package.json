@@ -1,10 +1,10 @@
 {
-  "name": "azure-dashboard",
+  "name": "cloud-dashboard",
   "version": "0.1.0",
   "private": true,
-  "description": "Local dashboard over the Azure CLI",
+  "description": "Local dashboard over the Azure, AWS and Google Cloud CLIs",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=21" },
   "scripts": {
     "start": "node server.js",
     "demo": "node server.js --demo",

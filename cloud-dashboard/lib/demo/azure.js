@@ -40,8 +40,7 @@ function metrics(args) {
   };
 }
 
-export async function demoAz(args) {
-  await new Promise((r) => setTimeout(r, 150));
+export default async function demo(args) {
   const cmd = args.join(' ');
   if (cmd.startsWith('account list')) {
     return [{ id: '00000000-0000-0000-0000-000000000000', name: 'Demo subscription', state: 'Enabled' }];

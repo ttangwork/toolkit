@@ -22,7 +22,9 @@ h1 { font-size: 20px; margin: 0; }
 
 form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 .field { display: grid; gap: 4px; color: var(--ink-2); font-size: 12px; }
-.grow { flex: 0 1 380px; }
+#scope { display: contents; }
+#scope .field { flex: 0 1 260px; }
+#scope .field:only-child { flex-basis: 380px; }
 input, select, button { font: inherit; font-size: 14px; height: 36px; padding: 0 10px; border: 1px solid var(--axis); border-radius: 6px; background: var(--surface); color: var(--ink); }
 button[type=submit] { background: var(--button); border-color: var(--button); color: #fff; padding: 0 20px; font-weight: 600; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

@@ -3,22 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Azure dashboard</title>
+  <title>Cloud dashboard</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <main>
     <header>
-      <h1>Azure dashboard</h1>
+      <h1>Cloud dashboard</h1>
       <p id="demo" class="badge" hidden>Demo data: none of this is real</p>
     </header>
 
     <form id="form">
-      <label class="field grow">Subscription ID
-        <input id="sub" list="subs" required autocomplete="off" spellcheck="false" placeholder="00000000-0000-0000-0000-000000000000">
-        <datalist id="subs"></datalist>
+      <label class="field">Cloud
+        <select id="cloud"></select>
       </label>
+      <div id="scope"></div>
       <label class="field">Show
         <select id="option"></select>
       </label>
@@ -40,7 +40,7 @@
       </div>
       <div class="table-wrap"><table><thead></thead><tbody></tbody></table></div>
       <details>
-        <summary>az commands used</summary>
+        <summary>Commands used</summary>
         <pre id="commands"></pre>
       </details>
     </section>

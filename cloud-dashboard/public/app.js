@@ -12,24 +12,24 @@ const svg = (tag, attrs) => {
 
 const HOT = 80; // percent
 const METRIC_REQUESTS = 4;
-const GOOD = new Set(['running', 'attached', 'ready', 'in use', 'disabled']);
-const WARN = new Set(['stopped', 'unattached', 'unassociated', 'allowed']);
-const HELP = {
-  az_missing: 'Install it with "winget install Microsoft.AzureCLI" (or see https://aka.ms/installazurecli), then restart this server from a new terminal.',
-  login: 'Run "az login" in a terminal, then load again.',
-};
 
+let config = null; // clouds, their fields and options, and time ranges
 let data = null; // the loaded option: columns, metrics, rows, ...
 let stats = new Map(); // resource id -> { metrics } | { error }; absent while loading
 let sort = { key: 'name', dir: 1 };
 let current = null; // AbortController of the load in progress
 
-async function get(path, params = {}, signal) {
-  const res = await fetch(`/api/${path}?${new URLSearchParams(params)}`, { signal });
+async function request(path, options) {
+  const res = await fetch(`/api/${path}`, options);
   const body = await res.json();
   if (!res.ok) throw Object.assign(new Error(body.message), { code: body.code });
   return body;
 }
+const post = (path, body, signal) =>
+  request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+
+const cloud = () => config.providers.find((p) => p.key === $('cloud').value);
+const readScope = () => Object.fromEntries(cloud().scope.map((f) => [f.key, $(`scope-${f.key}`).value.trim()]));
 
 function format(value, unit) {
   if (unit === 'percent') return `${value.toFixed(value < 10 ? 1 : 0)}%`;
@@ -38,7 +38,8 @@ function format(value, unit) {
     const i = value < 1 ? 0 : Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024)));
     return `${(value / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`;
   }
-  return String(value);
+  if (unit === 'ms') return value < 1000 ? `${value.toFixed(0)} ms` : `${(value / 1000).toFixed(1)} s`;
+  return value.toLocaleString(undefined, { maximumFractionDigits: 1 });
 }
 
 function sparkline(series, spec) {
@@ -94,8 +95,7 @@ function cell(column, row) {
   const value = row[column.key];
   if (value == null || value === '') return el('td', { className: `muted${column.type === 'number' ? ' num' : ''}`, textContent: '–' });
   if (column.type === 'state') {
-    const s = String(value).toLowerCase();
-    const tone = GOOD.has(s) ? 'good' : WARN.has(s) ? 'warning' : '';
+    const tone = column.good.includes(value) ? 'good' : column.warn.includes(value) ? 'warning' : '';
     return el('td', {}, el('span', { className: `dot ${tone}` }), String(value));
   }
   if (column.type === 'number') return el('td', { className: 'num', textContent: value.toLocaleString() });
@@ -115,8 +115,7 @@ function visibleRows() {
 }
 
 function metricHeading(m) {
-  if (m.stat === 'latest') return `${m.label} (latest)`;
-  return `${m.label} (${m.unit === 'percent' ? 'avg' : 'total'})`;
+  return `${m.label} (${m.stat})`;
 }
 
 function renderHead() {
@@ -150,7 +149,7 @@ function renderBody() {
       el('tr', {}, ...data.columns.map((c) => cell(c, row)), ...data.metrics.map((m) => metricCell(m, stats.get(row.id)))),
     ),
   );
-  $('count').textContent = data.rows.length ? `${rows.length} of ${data.rows.length}` : 'Nothing of this kind in the subscription';
+  $('count').textContent = data.rows.length ? `${rows.length} of ${data.rows.length}` : 'Nothing of this kind here';
 }
 
 function renderSummary() {
@@ -164,35 +163,34 @@ function renderSummary() {
 }
 
 function showError(err) {
-  $('error').textContent = [err.message, HELP[err.code]].filter(Boolean).join('\n\n');
+  $('error').textContent = [err.message, config && cloud().help[err.code]].filter(Boolean).join('\n\n');
   $('error').hidden = false;
 }
 
-async function loadMetrics(option, range, signal) {
+async function loadMetrics(path, scope, range, batch, signal) {
   const loaded = data;
-  const queue = [...visibleRows()];
+  const queue = visibleRows();
   let done = 0;
   let failed = 0;
-  let commandShown = false;
+  let commandsShown = false;
   const worker = async () => {
-    for (let row; (row = queue.shift()); ) {
-      const params = { resource: row.id, range };
-      const spec = loaded.metrics.find((m) => m.freeOf);
-      if (spec && row[spec.freeOf]) params.capacity = row[spec.freeOf];
+    while (queue.length) {
+      const rows = queue.splice(0, batch);
       try {
-        const res = await get(`metrics/${option}`, params, signal);
+        const res = await post(`metrics/${path}`, { scope, range, rows: rows.map(({ id, capacity }) => ({ id, capacity })) }, signal);
         if (signal.aborted) return;
-        stats.set(row.id, res);
-        if (!commandShown) {
-          commandShown = true;
-          $('commands').textContent += `\n\n# once per row:\n${res.command}`;
+        for (const { id } of rows) stats.set(id, { metrics: res.metrics[id] ?? {} });
+        if (!commandsShown) {
+          commandsShown = true;
+          const often = loaded.rows.length > batch ? `, repeated for every ${batch === 1 ? 'row' : `${batch} rows`}` : '';
+          $('commands').textContent += `\n\n# metrics${often}:\n${res.commands.join('\n')}`;
         }
       } catch (err) {
         if (signal.aborted) return;
-        failed++;
-        stats.set(row.id, { error: err.message });
+        failed += rows.length;
+        for (const { id } of rows) stats.set(id, { error: err.message });
       }
-      done++;
+      done += rows.length;
       $('status').textContent = `Loading metrics: ${done} of ${loaded.rows.length}`;
       renderSummary();
       renderBody();
@@ -205,13 +203,17 @@ async function loadMetrics(option, range, signal) {
 async function load() {
   current?.abort();
   const { signal } = (current = new AbortController());
-  const [subscription, option, range] = [$('sub').value.trim(), $('option').value, $('range').value];
-  localStorage.setItem('subscription', subscription);
-  history.replaceState(null, '', `#${new URLSearchParams({ sub: subscription, show: option, range })}`);
+  const provider = cloud();
+  const [scope, option, range] = [readScope(), $('option').value, $('range').value];
+  localStorage.setItem(`scope:${provider.key}`, JSON.stringify(scope));
+  history.replaceState(null, '', `#${new URLSearchParams({ cloud: provider.key, ...scope, show: option, range })}`);
   $('error').hidden = $('warnings').hidden = $('results').hidden = true;
-  $('status').textContent = `Asking Azure for ${$('option').selectedOptions[0].text}…`;
+  $('status').textContent = `Asking ${provider.label} for ${$('option').selectedOptions[0].text}…`;
+  const path = `${provider.key}/${option}`;
   try {
-    data = await get(`resources/${option}`, { subscription }, signal);
+    const found = await request(`resources/${path}?${new URLSearchParams(scope)}`, { signal });
+    if (signal.aborted) return;
+    data = found;
     stats = new Map();
     sort = { key: 'name', dir: 1 };
     $('filter').value = '';
@@ -222,10 +224,11 @@ async function load() {
     renderHead();
     renderBody();
     $('results').hidden = false;
-    const failed = data.metrics.length ? await loadMetrics(option, range, signal) : 0;
+    const failed = data.metrics.length ? await loadMetrics(path, scope, range, provider.batch, signal) : 0;
     if (signal.aborted) return;
     $('status').textContent =
-      `Updated ${new Date().toLocaleTimeString()}` + (failed ? `. Metrics failed for ${failed}; hover over "Failed" to see why.` : '');
+      [data.note, `Updated ${new Date().toLocaleTimeString()}`].filter(Boolean).join(' · ') +
+      (failed ? `. Metrics failed for ${failed}; hover over "Failed" to see why.` : '');
   } catch (err) {
     if (signal.aborted) return;
     $('status').textContent = '';
@@ -233,33 +236,64 @@ async function load() {
   }
 }
 
-async function init() {
-  const { demo, options, ranges } = await get('options');
-  $('demo').hidden = !demo;
-  const fill = (select, items) => select.replaceChildren(...items.map((i) => new Option(i.label, i.key)));
-  fill($('option'), options);
-  fill($('range'), ranges);
+const fill = (select, items) => select.replaceChildren(...items.map((i) => new Option(i.label, i.key)));
 
-  const hash = new URLSearchParams(location.hash.slice(1));
-  $('sub').value = hash.get('sub') ?? localStorage.getItem('subscription') ?? '';
-  if (options.some((o) => o.key === hash.get('show'))) $('option').value = hash.get('show');
-  if (ranges.some((r) => r.key === hash.get('range'))) $('range').value = hash.get('range');
+/** Shows the chosen cloud's own fields and options. `given` overrides the remembered values. */
+function showCloud(given = {}) {
+  current?.abort();
+  $('error').hidden = $('warnings').hidden = $('results').hidden = true;
+  $('status').textContent = '';
+  const provider = cloud();
+  const saved = JSON.parse(localStorage.getItem(`scope:${provider.key}`) ?? '{}');
+  $('scope').replaceChildren(...provider.scope.map((f) => {
+    const input = el('input', {
+      id: `scope-${f.key}`, value: given[f.key] ?? saved[f.key] ?? '', placeholder: f.placeholder, required: f.required, autocomplete: 'off', spellcheck: false,
+    });
+    input.setAttribute('list', `list-${f.key}`);
+    return el('label', { className: 'field' }, f.label, input, el('datalist', { id: `list-${f.key}` }));
+  }));
+  fill($('option'), provider.options);
+
+  // Suggestions only: the page works without them, and load() reports any problem.
+  request(`suggest/${provider.key}`).then(
+    (lists) => {
+      if (cloud() !== provider) return;
+      for (const [key, items] of Object.entries(lists)) $(`list-${key}`).replaceChildren(...items.map((i) => new Option(i.label ?? i.value, i.value)));
+    },
+    (err) => cloud() === provider && ['missing', 'login'].includes(err.code) && $('error').hidden && showError(err),
+  );
+}
+
+const ready = () => cloud().scope.every((f) => !f.required || $(`scope-${f.key}`).value.trim());
+
+async function init() {
+  config = await request('providers');
+  $('demo').hidden = !config.demo;
+  fill($('cloud'), config.providers);
+  fill($('range'), config.ranges);
+
+  const hash = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
+  const choose = (select, value) => [...select.options].some((o) => o.value === value) && (select.value = value);
+  const linked = 'show' in hash;
+  // Links from before there was a choice of cloud have no `cloud`, and mean Azure.
+  choose($('cloud'), hash.cloud ?? (linked ? 'azure' : localStorage.getItem('cloud')));
+  showCloud(hash);
+  choose($('option'), hash.show);
+  choose($('range'), hash.range);
 
   $('form').addEventListener('submit', (e) => {
     e.preventDefault();
     load();
   });
-  const reload = () => $('sub').value.trim() && load();
+  $('cloud').addEventListener('change', () => {
+    localStorage.setItem('cloud', $('cloud').value);
+    showCloud();
+  });
+  const reload = () => ready() && load();
   $('option').addEventListener('change', reload);
   $('range').addEventListener('change', reload);
-  $('filter').addEventListener('input', renderBody);
-
-  if (hash.get('sub')) load();
-  // Suggestions only: the page works without them, and load() reports any az problem.
-  get('subscriptions').then(
-    (subs) => $('subs').replaceChildren(...subs.map((s) => new Option(s.name, s.id))),
-    (err) => (err.code === 'az_missing' || err.code === 'login') && $('error').hidden && showError(err),
-  );
+  $('filter').addEventListener('input', () => data && renderBody());
+  if (linked) reload();
 }
 
 init().catch(showError);
