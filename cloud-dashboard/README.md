@@ -40,6 +40,8 @@ The URL holds every choice, so any view can be bookmarked.
   region needs a recent AWS CLI.
 - **Google metrics** come from the Monitoring API, using a token from `gcloud`, because `gcloud`
   has no command for them. That API must be enabled in the project.
-- Azure metrics take one call per row, so they are the slowest to fill in.
+- **Azure metrics** come from the batch metrics API (up to 50 resources per call, one call per
+  region), using a token from `az account get-access-token`. Only the public Azure cloud is
+  supported, not Azure Government or Azure China.
 - `CLI_CONCURRENCY` sets how many CLI processes run at once (default 4); `PORT` changes the port.
 - To add something to show, add an entry to `resources` in `lib/providers/<cloud>.js`.

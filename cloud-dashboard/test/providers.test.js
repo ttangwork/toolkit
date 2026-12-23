@@ -6,6 +6,7 @@ import * as azure from '../lib/providers/azure.js';
 import * as gcp from '../lib/providers/gcp.js';
 
 const vms = (p) => p.default.resources.vms;
+const SUB = '11111111-2222-3333-4444-555555555555';
 
 test('Azure metrics', () => {
   const metric = (value, data) => ({ name: { value }, timeseries: [{ data }] });
@@ -22,12 +23,52 @@ test('Azure metrics', () => {
   assert.equal(azure.readMetrics(vms(azure), response, null).memory, null);
 });
 
-test('Azure storage capacity always looks back at least a day', () => {
-  const id = '/subscriptions/s';
-  const offset = (resource, range) => azure.metricsArgs(resource, id, RANGES[range]).join(' ').match(/--offset (\S+) --interval (\S+)/).slice(1);
-  assert.deepEqual(offset(azure.default.resources.storage, '1h'), ['1d', '1h']);
-  assert.deepEqual(offset(vms(azure), '1h'), ['1h', '5m']);
-  assert.deepEqual(offset(vms(azure), '7d'), ['7d', '6h']);
+test('Azure batch metrics URL, with storage capacity always looking back at least a day', () => {
+  const now = Date.parse('2026-01-02T00:00:00Z');
+  const url = (resource, range) => new URL(azure.batchUrl(resource, 's', 'australiaeast', RANGES[range], now));
+  const window = (resource, range) => ['starttime', 'interval'].map((k) => url(resource, range).searchParams.get(k));
+  assert.deepEqual(window(azure.default.resources.storage, '1h'), ['2026-01-01T00:00:00Z', 'PT1H']);
+  assert.deepEqual(window(vms(azure), '1h'), ['2026-01-01T23:00:00Z', 'PT5M']);
+  assert.deepEqual(window(vms(azure), '7d'), ['2025-12-26T00:00:00Z', 'PT6H']);
+  const u = url(vms(azure), '1h');
+  assert.equal(u.origin + u.pathname, 'https://australiaeast.metrics.monitor.azure.com/subscriptions/s/metrics:getBatch');
+  assert.match(u.search, /metricnames=Percentage%20CPU%2CAvailable%20Memory%20Bytes/);
+  assert.equal(u.searchParams.get('metricnamespace'), 'Microsoft.Compute/virtualMachines');
+});
+
+test('Azure metrics: one call per subscription and region, one token reused', async () => {
+  const sub2 = '99999999-2222-3333-4444-555555555555';
+  const vm = (sub, name) => `/subscriptions/${sub}/resourceGroups/g/providers/Microsoft.Compute/virtualMachines/${name}`;
+  const rows = [
+    { id: vm(SUB, 'a'), location: 'australiaeast', capacity: 100 }, { id: vm(SUB, 'b'), location: 'westeurope' },
+    { id: vm(SUB, 'c'), location: 'Australia East' }, { id: vm(sub2, 'd'), location: 'australiaeast' },
+  ];
+  const ran = [];
+  const posts = [];
+  const ctx = {
+    run: async (args) => (ran.push(args), { accessToken: `t-${args.at(-1)}`, expires_on: Date.now() / 1000 + 3600 }),
+    fetchJson: async (url, token, body) => {
+      posts.push([new URL(url).host, token, body.resourceids.length]);
+      // Upper case, as the API sometimes returns it.
+      return { values: body.resourceids.map((id) => ({ resourceid: id.toUpperCase(), value: [{ name: { value: 'Percentage CPU' }, timeseries: [{ data: [{ timeStamp: 'a', average: 7 }] }] }] })) };
+    },
+  };
+  const out = await azure.default.metrics(ctx, vms(azure), {}, RANGES['1h'], rows);
+  assert.deepEqual(posts.toSorted(), [
+    ['australiaeast.metrics.monitor.azure.com', `t-${SUB}`, 2],
+    ['australiaeast.metrics.monitor.azure.com', `t-${sub2}`, 1],
+    ['westeurope.metrics.monitor.azure.com', `t-${SUB}`, 1],
+  ]);
+  assert.deepEqual(rows.map((r) => out[r.id].cpu.value), [7, 7, 7, 7]);
+  await azure.default.metrics(ctx, vms(azure), {}, RANGES['1h'], rows);
+  assert.equal(ran.length, 2, 'one token per subscription, cached once fetched');
+  assert.ok(ran.every((a) => a.join(' ').startsWith('account get-access-token --resource https://metrics.monitor.azure.com')));
+});
+
+test('Azure rows need a valid region', () => {
+  const id = `/subscriptions/${SUB}/resourceGroups/g/providers/Microsoft.Compute/virtualMachines/v`;
+  assert.ok(azure.default.validRow(vms(azure), { id, location: 'Australia East' }));
+  for (const location of [null, '', 'evil.example/x', 'a b/c']) assert.ok(!azure.default.validRow(vms(azure), { id, location }), location);
 });
 
 test('AWS metrics: merges paged results, sorts by time and works out used storage', () => {

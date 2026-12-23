@@ -1,4 +1,5 @@
-import { RANGES, summarize, usedPercent } from '../metrics.js';
+import { CliError } from '../cli.js';
+import { RANGES, summarize, timeWindow, usedPercent } from '../metrics.js';
 import { NAME, count, last, num, state, sum, text } from '../table.js';
 
 const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -251,18 +252,46 @@ export function isResourceId(id, armType) {
   return new RegExp(`^/subscriptions/${GUID}/resourceGroups/[^/?#]+/providers/${provider.replaceAll('.', '\\.')}${tail}$`, 'i').test(id);
 }
 
-const STEPS = { 300: '5m', 3600: '1h', 21600: '6h' };
+const STEPS = { 300: 'PT5M', 3600: 'PT1H', 21600: 'PT6H' };
+const METRICS_HOST = 'metrics.monitor.azure.com';
+const REGION = /^[a-z0-9]{2,40}$/;
 
-export function metricsArgs(resource, id, range) {
-  const { hours, step } = range.hours < 24 && resource.metrics.some((m) => m.minRange === '24h') ? RANGES['24h'] : range;
-  return [
-    'monitor', 'metrics', 'list', '--resource', id,
-    '--metrics', ...resource.metrics.map((m) => m.metric),
-    '--aggregation', 'Average', 'Minimum', 'Maximum', 'Total',
-    '--offset', hours < 24 ? `${hours}h` : `${hours / 24}d`, '--interval', STEPS[step],
-    // The resource's own subscription, not whatever az has as default.
-    '--subscription', id.split('/')[2],
-  ];
+/** ARM gives some types (App Service plans) a display name like "Australia East" as location. */
+export const regionOf = (location) => String(location ?? '').toLowerCase().replace(/\s+/g, '');
+
+/**
+ * The batch metrics API takes up to 50 resources per call, as long as they share a
+ * subscription, region and type. The caller sends `{ resourceids }` as the body.
+ */
+export function batchUrl(resource, sub, region, range, now = Date.now()) {
+  const r = range.hours < 24 && resource.metrics.some((m) => m.minRange === '24h') ? RANGES['24h'] : range;
+  const { start, end } = timeWindow(r, now);
+  const query = {
+    starttime: start, endtime: end, interval: STEPS[r.step],
+    metricnamespace: resource.armType,
+    metricnames: resource.metrics.map((m) => m.metric).join(','),
+    aggregation: 'average,minimum,maximum,total',
+    'api-version': '2023-10-01',
+  };
+  // encodeURIComponent, not URLSearchParams: metric names have spaces, which must not become "+".
+  const qs = Object.entries(query).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+  return `https://${region}.${METRICS_HOST}/subscriptions/${sub}/metrics:getBatch?${qs}`;
+}
+
+// Subscription -> { token, until }. Only finished tokens are kept: a pending one is tied
+// to the request that asked for it and dies with it if that request is cancelled.
+const tokens = new Map();
+
+async function metricsToken(run, sub) {
+  const hit = tokens.get(sub);
+  if (hit?.until > Date.now()) return hit.token;
+  // --subscription picks the tenant that subscription lives in.
+  const out = await run(['account', 'get-access-token', '--resource', `https://${METRICS_HOST}`, '--subscription', sub]);
+  if (typeof out?.accessToken !== 'string') throw new CliError('bad_output', 'Azure CLI returned no access token.');
+  // expires_on (epoch seconds) is in recent CLIs; otherwise assume a short life.
+  const expires = Number(out.expires_on) * 1000 || Date.now() + 10 * 60_000;
+  tokens.set(sub, { token: out.accessToken, until: expires - 5 * 60_000 });
+  return out.accessToken;
 }
 
 export function readMetrics(resource, response, capacity) {
@@ -302,11 +331,29 @@ export default {
   }],
   suggest: async ({ run }) => ({ sub: ((await run(['account', 'list'])) ?? []).map((s) => ({ value: s.id, label: s.name })) }),
   resources: RESOURCES,
-  // Azure answers for one resource at a time.
-  batch: 1,
-  validRow: (resource, { id }) => isResourceId(id, resource.armType),
-  async metrics({ run }, resource, scope, range, rows) {
-    const read = async ({ id, capacity }) => [id, readMetrics(resource, await run(metricsArgs(resource, id, range)), capacity)];
-    return Object.fromEntries(await Promise.all(rows.map(read)));
+  // The most the batch metrics API takes in one call.
+  batch: 50,
+  validRow: (resource, { id, location }) => isResourceId(id, resource.armType) && REGION.test(regionOf(location)),
+  async metrics({ run, fetchJson }, resource, scope, range, rows) {
+    // The resource's own subscription, which is also what picks the token's tenant.
+    const groups = Map.groupBy(rows, (r) => `${r.id.split('/')[2].toLowerCase()} ${regionOf(r.location)}`);
+    const out = {};
+    // Shared within this request only, so regions don't each fetch a token at the same time.
+    const pending = new Map();
+    await Promise.all([...groups].map(async ([key, group]) => {
+      const [sub, region] = key.split(' ');
+      if (!pending.has(sub)) pending.set(sub, metricsToken(run, sub));
+      const token = await pending.get(sub);
+      let body;
+      try {
+        body = await fetchJson(batchUrl(resource, sub, region, range), token, { resourceids: group.map((r) => r.id) });
+      } catch (err) {
+        if (err.code === 'login') tokens.delete(sub);
+        throw err;
+      }
+      const byId = new Map((body?.values ?? []).map((v) => [v.resourceid?.toLowerCase(), v]));
+      for (const { id, capacity } of group) out[id] = readMetrics(resource, byId.get(id.toLowerCase()), capacity);
+    }));
+    return out;
   },
 };

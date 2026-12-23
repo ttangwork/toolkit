@@ -110,12 +110,18 @@ export function createRunner({ concurrency = 4, timeout = 180_000 } = {}) {
     );
 }
 
-export async function fetchJson(url, { token, signal }) {
+/** GETs, or POSTs `body` as JSON if there is one. */
+export async function fetchJson(url, { token, signal, body: payload }) {
   const signals = [AbortSignal.timeout(60_000), ...(signal ? [signal] : [])];
   let res;
   let body;
   try {
-    res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.any(signals) });
+    res = await fetch(url, {
+      method: payload ? 'POST' : 'GET',
+      headers: { Authorization: `Bearer ${token}`, ...(payload && { 'Content-Type': 'application/json' }) },
+      body: payload && JSON.stringify(payload),
+      signal: AbortSignal.any(signals),
+    });
     body = await res.json();
   } catch (err) {
     if (signal?.aborted) throw new CliError('aborted', 'Request cancelled');

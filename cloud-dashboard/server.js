@@ -58,9 +58,9 @@ function createContext(io, provider, signal) {
       commands.push(show(provider.tool, args));
       return io.run(provider.tool, args, { ...options, signal });
     },
-    fetchJson(url, token) {
-      commands.push(`GET ${decodeURIComponent(url)}`);
-      return io.fetchJson(url, { token, signal });
+    fetchJson(url, token, body) {
+      commands.push(`${body ? 'POST' : 'GET'} ${decodeURIComponent(url)}`);
+      return io.fetchJson(url, { token, signal, body });
     },
   };
 }
@@ -103,7 +103,9 @@ async function api(req, url, io, demo, signal) {
   const range = lookup(RANGES, body.range, 'time range');
   if (!resource.metrics.length) throw bad('This option has no metrics.');
   if (!Array.isArray(body.rows) || !body.rows.length || body.rows.length > provider.batch) throw bad('Invalid rows.');
-  const rows = body.rows.map((r) => ({ id: String(r?.id ?? ''), capacity: Number(r?.capacity) || null }));
+  const rows = body.rows.map((r) => ({
+    id: String(r?.id ?? ''), capacity: Number(r?.capacity) || null, location: typeof r?.location === 'string' ? r.location : null,
+  }));
   if (!rows.every((r) => provider.validRow(resource, r))) throw bad('Invalid resource ID.');
   return { metrics: await provider.metrics(ctx, resource, scope, range, rows), commands: ctx.commands };
 }

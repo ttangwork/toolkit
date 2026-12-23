@@ -1,5 +1,5 @@
 import aws from './aws.js';
-import azure from './azure.js';
+import azure, { demoFetch as azureFetch } from './azure.js';
 import gcp, { demoFetch } from './gcp.js';
 
 const DEMOS = { az: azure, aws, gcloud: gcp };
@@ -10,5 +10,5 @@ export const demoIo = {
     await new Promise((r) => setTimeout(r, 100));
     return DEMOS[tool.command](args);
   },
-  fetchJson: demoFetch,
+  fetchJson: (url, options) => (new URL(url).host.endsWith('.metrics.monitor.azure.com') ? azureFetch : demoFetch)(url, options),
 };

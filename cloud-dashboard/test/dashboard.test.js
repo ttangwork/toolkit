@@ -43,7 +43,7 @@ for (const [cloud, provider] of Object.entries(PROVIDERS)) {
         for (const c of body.columns) assert.ok(c.key in row, `missing ${c.key}`);
       }
       if (!resource.metrics.length) return;
-      const rows = body.rows.slice(0, provider.batch).map(({ id, capacity }) => ({ id, capacity }));
+      const rows = body.rows.slice(0, provider.batch).map(({ id, capacity, location }) => ({ id, capacity, location }));
       const res = await send(`/api/metrics/${cloud}/${key}`, { body: { scope, range: '1h', rows } });
       assert.equal(res.status, 200, res.body.message);
       for (const m of resource.metrics) {
@@ -82,9 +82,13 @@ test('refuses other hosts, other sites and non-JSON posts', async () => {
   assert.equal((await send('/../server.js')).status, 404);
 });
 
-test('never sends the Google access token to the page', async () => {
-  const { body } = await send('/api/metrics/gcp/vms', { body: { scope: SCOPES.gcp, range: '1h', rows: [{ id: '101' }] } });
-  assert.ok(!JSON.stringify(body).includes('demo-token'));
+test('never sends an access token to the page', async () => {
+  const azureVm = `/subscriptions/${SUB}/resourceGroups/rg-demo/providers/Microsoft.Compute/virtualMachines/web-01`;
+  for (const [cloud, row] of [['gcp', { id: '101' }], ['azure', { id: azureVm, location: 'australiaeast' }]]) {
+    const { status, body } = await send(`/api/metrics/${cloud}/vms`, { body: { scope: SCOPES[cloud], range: '1h', rows: [row] } });
+    assert.equal(status, 200, body.message);
+    assert.ok(!JSON.stringify(body).includes('demo-token'), cloud);
+  }
 });
 
 const context = (tool, fail) => {

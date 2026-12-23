@@ -177,7 +177,7 @@ async function loadMetrics(path, scope, range, batch, signal) {
     while (queue.length) {
       const rows = queue.splice(0, batch);
       try {
-        const res = await post(`metrics/${path}`, { scope, range, rows: rows.map(({ id, capacity }) => ({ id, capacity })) }, signal);
+        const res = await post(`metrics/${path}`, { scope, range, rows: rows.map(({ id, capacity, location }) => ({ id, capacity, location })) }, signal);
         if (signal.aborted) return;
         for (const { id } of rows) stats.set(id, { metrics: res.metrics[id] ?? {} });
         if (!commandsShown) {

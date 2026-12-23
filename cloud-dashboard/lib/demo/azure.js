@@ -12,12 +12,9 @@ const VMS = [
 const id = (sub, type, name) => `/subscriptions/${sub}/resourceGroups/rg-demo/providers/${type}/${name}`;
 const arg = (args, flag) => args[args.indexOf(flag) + 1];
 
-function metrics(args) {
-  const resource = arg(args, '--resource');
+function metrics(resource, names, points, step) {
   const vm = VMS.find(([n]) => resource.endsWith(`/${n}`));
   const level = vm ? vm[3] : 20 + (resource.length * 7) % 60;
-  const names = args.slice(args.indexOf('--metrics') + 1, args.indexOf('--aggregation'));
-  const [points, step] = { '1h': [12, 5], '1d': [24, 60], '7d': [28, 360] }[arg(args, '--offset')];
   const now = Date.now();
   return {
     value: names.map((name, m) => ({
@@ -45,7 +42,7 @@ export default async function demo(args) {
   if (cmd.startsWith('account list')) {
     return [{ id: '00000000-0000-0000-0000-000000000000', name: 'Demo subscription', state: 'Enabled' }];
   }
-  if (cmd.startsWith('monitor metrics')) return metrics(args);
+  if (cmd.startsWith('account get-access-token')) return { accessToken: 'demo-token', expires_on: Math.floor(Date.now() / 1000) + 3600 };
   if (cmd.includes('/vmSizes')) {
     return { value: Object.entries(SIZES).map(([name, [numberOfCores, gb]]) => ({ name, numberOfCores, memoryInMB: gb * 1024 })) };
   }
@@ -97,4 +94,15 @@ export default async function demo(args) {
     }));
   }
   throw new Error(`Demo has no data for: az ${cmd}`);
+}
+
+const MINUTES = { PT5M: 5, PT1H: 60, PT6H: 360 };
+
+/** Stands in for the batch metrics API. */
+export async function demoFetch(url, { body }) {
+  const q = new URL(url).searchParams;
+  const step = MINUTES[q.get('interval')];
+  const points = Math.round((Date.parse(q.get('endtime')) - Date.parse(q.get('starttime'))) / (step * 60_000));
+  const names = q.get('metricnames').split(',');
+  return { values: body.resourceids.map((resourceid) => ({ resourceid, ...metrics(resourceid, names, points, step) })) };
 }
